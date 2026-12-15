@@ -5,7 +5,7 @@ from ultralytics import YOLO
 from db import connect, init_db, is_processed, create_video, add_detection, add_video_species, finish_video
 
 detector = YOLO("yolov8n.pt")
-classifier = YOLO("my_models/custom_bird_classifier/weights/best.pt")  # поправьте путь
+classifier = YOLO("runs/classify/my_models/custom_bird_classifier-2/weights/best.pt")
 
 translations = {
     "tit": "Синица",
@@ -18,6 +18,10 @@ def analyze_full(video_path: Path, conn, video_id: int) -> str:
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         raise RuntimeError("Не удалось открыть видео")
+
+    Path("debug/crops").mkdir(parents=True, exist_ok=True)
+    Path("debug/first_frames").mkdir(parents=True, exist_ok=True)
+    first_frame_saved = False
 
     frame_count = 0
     used_frames = 0
@@ -54,6 +58,16 @@ def analyze_full(video_path: Path, conn, video_id: int) -> str:
                     species = cls_results[0].names[top1]
                     species_ru = translations.get(species, species)
                     found_species.add(species)
+
+                    add_detection(conn, video_id, frame_count, species, species_ru, conf,
+                                  f"{x1},{y1},{x2},{y2}")
+                    add_video_species(conn, video_id, species, species_ru, conf)
+
+
+                    cv2.imwrite(
+                        f"debug/crops/{video_path.stem}_f{frame_count}_conf{conf:.2f}.jpg",
+                        bird_crop,
+                    )
 
                     add_detection(conn, video_id, frame_count, species, species_ru, conf,
                                   f"{x1},{y1},{x2},{y2}")

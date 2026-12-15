@@ -92,16 +92,17 @@ def add_detection(
     species: str, species_ru: str, confidence: float,
     top2_species: str, top2_conf: float, detector_conf: float,
     bbox: str, bbox_w: int, bbox_h: int, crop_path: str,
+    track_id: int | None = None,
 ) -> None:
     conn.execute(
         """INSERT INTO detections
            (video_id, frame_number, timestamp_sec, species, species_ru,
             confidence, top2_species, top2_conf, detector_conf,
-            bbox, bbox_w, bbox_h, crop_path)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            bbox, bbox_w, bbox_h, crop_path, track_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (video_id, frame_number, timestamp_sec, species, species_ru,
          confidence, top2_species, top2_conf, detector_conf,
-         bbox, bbox_w, bbox_h, crop_path),
+         bbox, bbox_w, bbox_h, crop_path, track_id),
     )
 
 def add_video_species(conn, video_id: int, species: str, species_ru: str, confidence: float) -> None:

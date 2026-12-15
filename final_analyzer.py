@@ -1,3 +1,4 @@
+import math
 import os
 import cv2
 from pathlib import Path
@@ -7,8 +8,29 @@ from db import (
     add_detection, add_video_species, finish_video,
 )
 
+DEFAULT_FPS = 30.0
+
+
+def find_classifier_weights() -> Path:
+    """Берёт самый свежий обученный классификатор из runs/classify/my_models/."""
+    candidates = list(Path("runs/classify/my_models").glob("*/weights/best.pt"))
+    if not candidates:
+        raise FileNotFoundError(
+            "Не найден обученный классификатор в runs/classify/my_models/*/weights/best.pt"
+        )
+    return max(candidates, key=lambda p: p.stat().st_mtime)
+
+
+def get_video_fps(cap: cv2.VideoCapture) -> float:
+    """Возвращает адекватный fps или DEFAULT_FPS (защита от nan/0/мусора)."""
+    raw_fps = cap.get(cv2.CAP_PROP_FPS)
+    if not math.isfinite(raw_fps) or not (0.5 <= raw_fps <= 240.0):
+        return DEFAULT_FPS
+    return float(raw_fps)
+
+
 detector = YOLO("yolov8n.pt")
-classifier = YOLO("runs/classify/my_models/custom_bird_classifier-2/weights/best.pt")
+classifier = YOLO(str(find_classifier_weights()))
 
 translations = {
     "tit": "Синица",
@@ -24,9 +46,16 @@ def analyze_full(video_path: Path, conn, video_id: int) -> str:
         raise RuntimeError("Не удалось открыть видео")
 
     # метаданные видео — нужны для timestamp_sec и duration_sec
-    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    frame_total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 0
+    fps = get_video_fps(cap)
+    frame_total = max(0, int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0))
     duration_sec = frame_total / fps if fps else 0.0
+    # ~2 анализируемых кадра в секунду независимо от fps (15 при 30 fps, 5 при 10 fps)
+    frame_step = max(1, round(fps / 2))
+
+    # сбрасываем трекер, чтобы треки не переходили из прошлого видео
+    if detector.predictor is not None:
+        detector.predictor.trackers = []
+    track_map = {}  # сырой id трекера -> локальный id (1..N) внутри видео
 
     Path("debug/crops").mkdir(parents=True, exist_ok=True)
     Path("debug/first_frames").mkdir(parents=True, exist_ok=True)
@@ -50,15 +79,29 @@ def analyze_full(video_path: Path, conn, video_id: int) -> str:
                 first_frame_saved = True
 
             frame_count += 1
-            if frame_count % 15 != 0:
+            # трекер обновляем на каждом кадре, чтобы не терять короткие визиты,
+            # а классификатор/БД/кропы — только на каждом frame_step-м кадре
+            results = detector.track(
+                frame, persist=True, tracker="botsort.yaml",
+                conf=0.25, verbose=False,
+            )
+            if frame_count % frame_step != 0:
                 continue
             used_frames += 1
 
-            results = detector(frame, verbose=False)
             for r in results:
                 for box in r.boxes:
                     if int(box.cls) != 14:       # класс «bird» в COCO
                         continue
+
+                    raw_track_id = int(box.id.item()) if box.id is not None else None
+                    if raw_track_id is None:
+                        track_id = None
+                    elif raw_track_id not in track_map:
+                        track_map[raw_track_id] = len(track_map) + 1
+                        track_id = track_map[raw_track_id]
+                    else:
+                        track_id = track_map[raw_track_id]
 
                     x1, y1, x2, y2 = map(int, box.xyxy[0])
                     bird_crop = frame[y1:y2, x1:x2]
@@ -79,9 +122,17 @@ def analyze_full(video_path: Path, conn, video_id: int) -> str:
                     top5conf = probs.top5conf.tolist()
 
                     species = names_cls[top1]
+                    if species == "unknown":
+                        # негативный класс: ложное срабатывание детектора
+                        continue
                     species_ru = translations.get(species, species)
-                    top2_species = names_cls[top5[1]]
-                    top2_conf = float(top5conf[1])
+                    if len(top5) > 1:
+                        top2_species = names_cls[top5[1]]
+                        top2_conf = float(top5conf[1])
+                    else:
+                        # в модели всего один класс — второго места нет
+                        top2_species = None
+                        top2_conf = None
                     found_species.add(species)
 
                     timestamp_sec = frame_count / fps
@@ -99,7 +150,7 @@ def analyze_full(video_path: Path, conn, video_id: int) -> str:
                         species, species_ru, conf,
                         top2_species, top2_conf, detector_conf,
                         f"{x1},{y1},{x2},{y2}", bbox_w, bbox_h,
-                        crop_rel,
+                        crop_rel, track_id,
                     )
                     add_video_species(conn, video_id, species, species_ru, conf)
     finally:

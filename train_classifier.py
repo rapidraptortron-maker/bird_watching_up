@@ -13,14 +13,14 @@ def main():
     # imgsz=224 - размер картинки (стандарт для нейросетей)
     results = model.train(
         data='my_dataset', 
-        epochs=10, 
+        epochs=20, 
         imgsz=224, 
         project='my_models', 
         name='custom_bird_classifier'
     )
     
     print("\nОбучение завершено!")
-    print("Модель сохранена в папке: my_models/custom_bird_classifier/weights/best.pt")
+    print("Модель сохранена в runs/classify/my_models/custom_bird_classifier-*/weights/best.pt")
 
 if __name__ == '__main__':
     main()

@@ -379,3 +379,23 @@ DSCF0179.AVI (8.4 сек, 30 fps, 252 кадра)
 
     ☑ first_frame, last_frame для каждого трека → «синица сидела 2.5 сек».
       Сделано: в show_db.py и report.py таблица визитов: first_frame–last_frame, время в видео, длительность (last_ts - first_ts). Пример: DSCF0179.AVI особь #1, кадры 75–85, 7.5–8.5 с, сидела 1.0 с.
+
+Дополнение (15.12.2026) — обучение на других популярных птицах
+
+    ☑ Пользователь добавил фото в my_training_data/<вид>/.
+      sparrow 17, bullfinch 11, crow 14 (1 битое 1×5 px), pigeon 12, woodpecker 10, tit 14 (уже были в датасете).
+
+    ☑ Синхронизация my_training_data → my_dataset/{train,val}/<вид>.
+      Сделано: prepare_dataset.py; проверка cv2 и дедупликация по md5; разбивка 80/20.
+      Добавлено 63 фото (train 52 / val 11). Итого датасет: train 109 / val 27, 7 классов:
+      tit, unknown, sparrow, bullfinch, crow, pigeon, woodpecker.
+
+    ☑ Переводы видов в final_analyzer.py.
+      Сделано: sparrow → Воробей, bullfinch → Снегирь, crow → Ворона, pigeon → Голубь, woodpecker → Дятел.
+
+    ☑ Переобучить классификатор на все 7 классов.
+      Сделано: train_classifier.py (20 эпох) → runs/classify/my_models/custom_bird_classifier-5/weights/best.pt; val top1 = 96.3% (26/27).
+      Единственная ошибка val: bullfinch → sparrow с conf 0.388 (ниже порога 0.5, будет отброшено). Для улучшения снегиря нужно больше фото.
+
+    ☑ Проверить на видео и обновить отчёт.
+      Сделано: все 11 видео пересчитаны; 9 детекций по-прежнему «Синица» (conf 0.60–0.99, margin 0.45–0.99), 5 особей/визитов; bird_report.html обновлён.

@@ -34,7 +34,11 @@ classifier = YOLO(str(find_classifier_weights()))
 
 translations = {
     "tit": "Синица",
-    # "sparrow": "Воробей",
+    "sparrow": "Воробей",
+    "bullfinch": "Снегирь",
+    "crow": "Ворона",
+    "pigeon": "Голубь",
+    "woodpecker": "Дятел",
 }
 
 

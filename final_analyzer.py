@@ -2,7 +2,10 @@ import os
 import cv2
 from pathlib import Path
 from ultralytics import YOLO
-from db import connect, init_db, is_processed, create_video, add_detection, add_video_species, finish_video
+from db import (
+    connect, init_db, is_processed, create_video,
+    add_detection, add_video_species, finish_video,
+)
 
 detector = YOLO("yolov8n.pt")
 classifier = YOLO("runs/classify/my_models/custom_bird_classifier-2/weights/best.pt")
@@ -12,12 +15,18 @@ translations = {
     # "sparrow": "Воробей",
 }
 
+
 def analyze_full(video_path: Path, conn, video_id: int) -> str:
     print(f"\nАнализируем: {video_path.name}...")
 
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         raise RuntimeError("Не удалось открыть видео")
+
+    # метаданные видео — нужны для timestamp_sec и duration_sec
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    frame_total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 0
+    duration_sec = frame_total / fps if fps else 0.0
 
     Path("debug/crops").mkdir(parents=True, exist_ok=True)
     Path("debug/first_frames").mkdir(parents=True, exist_ok=True)
@@ -33,6 +42,13 @@ def analyze_full(video_path: Path, conn, video_id: int) -> str:
             if not ret:
                 break
 
+            # сохраняем первый кадр видео — для диагностики «no_birds»
+            if not first_frame_saved:
+                cv2.imwrite(
+                    f"debug/first_frames/{video_path.stem}.jpg", frame
+                )
+                first_frame_saved = True
+
             frame_count += 1
             if frame_count % 15 != 0:
                 continue
@@ -43,10 +59,13 @@ def analyze_full(video_path: Path, conn, video_id: int) -> str:
                 for box in r.boxes:
                     if int(box.cls) != 14:       # класс «bird» в COCO
                         continue
+
                     x1, y1, x2, y2 = map(int, box.xyxy[0])
                     bird_crop = frame[y1:y2, x1:x2]
                     if bird_crop.size == 0:
                         continue
+
+                    detector_conf = float(box.conf.item())
 
                     cls_results = classifier(bird_crop, verbose=False)
                     probs = cls_results[0].probs
@@ -55,34 +74,48 @@ def analyze_full(video_path: Path, conn, video_id: int) -> str:
                     if conf <= 0.5:
                         continue
 
-                    species = cls_results[0].names[top1]
+                    names_cls = cls_results[0].names
+                    top5 = probs.top5
+                    top5conf = probs.top5conf.tolist()
+
+                    species = names_cls[top1]
                     species_ru = translations.get(species, species)
+                    top2_species = names_cls[top5[1]]
+                    top2_conf = float(top5conf[1])
                     found_species.add(species)
 
-                    add_detection(conn, video_id, frame_count, species, species_ru, conf,
-                                  f"{x1},{y1},{x2},{y2}")
-                    add_video_species(conn, video_id, species, species_ru, conf)
+                    timestamp_sec = frame_count / fps
+                    bbox_w = x2 - x1
+                    bbox_h = y2 - y1
 
-
-                    cv2.imwrite(
-                        f"debug/crops/{video_path.stem}_f{frame_count}_conf{conf:.2f}.jpg",
-                        bird_crop,
+                    crop_rel = (
+                        f"crops/{video_path.stem}"
+                        f"_f{frame_count}_conf{conf:.2f}.jpg"
                     )
+                    cv2.imwrite(f"debug/{crop_rel}", bird_crop)
 
-                    add_detection(conn, video_id, frame_count, species, species_ru, conf,
-                                  f"{x1},{y1},{x2},{y2}")
+                    add_detection(
+                        conn, video_id, frame_count, timestamp_sec,
+                        species, species_ru, conf,
+                        top2_species, top2_conf, detector_conf,
+                        f"{x1},{y1},{x2},{y2}", bbox_w, bbox_h,
+                        crop_rel,
+                    )
                     add_video_species(conn, video_id, species, species_ru, conf)
     finally:
         cap.release()
 
     status = "ok" if found_species else "no_birds"
-    finish_video(conn, video_id, status, frame_count, used_frames)
+    finish_video(
+        conn, video_id, status, frame_count, used_frames,
+        fps, duration_sec,
+    )
 
     if not found_species:
         print("  ❌ ПТИЦ НЕ НАЙДЕНО")
     else:
-        names = ", ".join(translations.get(s, s) for s in found_species)
-        print(f"  ✅ ЕСТЬ ПТИЦА! Вид: {names}")
+        species_str = ", ".join(translations.get(s, s) for s in found_species)
+        print(f"  ✅ ЕСТЬ ПТИЦА! Вид: {species_str}")
     return status
 
 
@@ -108,6 +141,8 @@ if __name__ == "__main__":
             analyze_full(f, conn, video_id)
         except Exception as e:
             print(f"  ⚠️ Ошибка: {e}")
-            finish_video(conn, video_id, "error", 0, 0, str(e))
+            finish_video(
+                conn, video_id, "error", 0, 0, 0.0, 0.0, str(e),
+            )
 
     conn.close()
